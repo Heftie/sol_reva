@@ -15,6 +15,7 @@ class Solder
     void showDisplay(int tipTempSet, int tipTempIs);
     void updateTemperature(int tipTempSet, int tipTempIs);
     void showInStand();
+    void showToolChange();
     void showSleep();
   private:
     LiquidCrystal_I2C *_lcd;

@@ -55,9 +55,14 @@ void Solder::showInStand(){
   _lcd->print("Iron hibernation");
 }
 
+// show that Iron is in Stand
+void Solder::showToolChange(){
+  _lcd->setCursor(0, 1);
+  _lcd->print("Tool Change");
+}
+
 // show that Station enters Sleep
 void Solder::showSleep(){
   _lcd->setCursor(0, 1);
   _lcd->print("Sleep Mode      ");
 }
-

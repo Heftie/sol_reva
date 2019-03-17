@@ -3,10 +3,12 @@
 #include <SPI.h>
 #include "Solder.h"
 
+
 // Pin defines
 #define PHASE_A     (PINC & 1<<PC1)
 #define PHASE_B     (PINC & 1<<PC2)
 #define ENC_PUSHED  ((PIND & 1<<PD3) == 0)
+#define TOOL_CHANGE ((ACSR & (1 << ACO)) != 0)
 #define HEAT_ON     PORTD |= (1<<PD5)
 #define HEAT_OFF    PORTD &= ~(1<<PD5)
 #define IRON_DEC    !(PIND & (1<< PD6))
@@ -33,6 +35,7 @@
 #define ESUM_MAX 750
 #define ENC_PUSH_TIME1 10
 #define ENC_PUSH_TIME2 100
+#define TOOL_CHANGE_LOCK_DELAY 50
 
 #define KI  7// shift div
 
@@ -64,7 +67,7 @@ volatile uint8_t refreshDisplay = 1;
  * 0b00000001 - Uknown Error                  
  * 0b00000010 - Overheated!                  
  * 0b00000100 - No Tool Detectable
- * 0b00001000 -
+ * 0b00001000 - 
  * 0b01000000 - MAX31855 Open Circuit
  * 0b10000000 - MAX31855 Negative Temperature
  */
@@ -96,6 +99,8 @@ unsigned long long mainsCyclesCnt = 0;
 int16_t esum = 0;
 uint8_t tempReached = 0;
 uint8_t ironIsInStand = 0;
+volatile uint8_t ironToolChange = 0;
+int16_t ironToolChangeCycleCnt = - T_MAX_HEAT;
 
 uint16_t eeTipTempSet EEMEM = 350;
 
@@ -110,6 +115,7 @@ int16_t encode_read2( void );
 void updateTipTempSet_EE (uint16_t val);
 uint16_t readTipTempSet_EE();
 
+
 void setup()
 {
   Wire.setClock(400000);
@@ -122,6 +128,15 @@ void setup()
   pinMode(IRON_DEC_PIN, INPUT);
   pinMode(ZERO_DEC_PIN, INPUT);
   digitalWrite(HEAT_PIN, LOW);
+
+  // Configure Analog Comparator
+  // IRON_DEC_PIN is AIN0 (PD6), AIN1 (PD7) Should be at 0.7V (~Diode Drop)
+  // Enable Analog comparator + interupt + mode falling edge 
+  ACSR &= ~( (1 << ACD) | (1 << ACBG) | (1 << ACIS0));
+  ACSR |= (1 << ACIE) | (1 << ACIS1);
+  // Keep digital inputs active
+  DIDR1 &= ~( (1 << AIN1D) | (1 << AIN0D));
+  
   //SPI
   pinMode(CS_PIN, OUTPUT);
   digitalWrite(CS_PIN, HIGH);
@@ -177,6 +192,37 @@ void loop()
   // At 0 turn off heater
   if (mainsCycles >= 0) {
     HEAT_OFF;
+  }
+
+  // Turn off at tool Change
+  if(ironToolChange != 0) {
+    solder.showToolChange();
+    HEAT_OFF;
+    switchOn = 0;
+    tipTempSet = 0;
+
+    
+
+    // If Tool_Change in progress reset delay reference
+    if (TOOL_CHANGE) {
+      ironToolChangeCycleCnt = - T_MAX_HEAT;
+      return;
+    } else {
+      // If Tool_CHange delay reference was not set, set it
+      if (ironToolChangeCycleCnt == - T_MAX_HEAT) 
+      {
+        ironToolChangeCycleCnt = mainsCycles;
+      }  
+
+      // If Delay Expired return to normal operation on next loop
+      if ((mainsCycles - ironToolChangeCycleCnt) > TOOL_CHANGE_LOCK_DELAY) {
+        ironToolChange = 0;
+        solder.showDisplay(tipTempSet, tipTempIs);
+        return;
+      } else {
+        return; // Wait for delay
+      }
+    }
   }
   
   // Wait for T_SETTLE more mains cycles to get an undisturbed reading
@@ -526,6 +572,10 @@ uint16_t readTempSens(void) {
   return (uint16_t) data ; // measured offset
 }
 
+// Analog Comperator interupt
+ISR(ANA_COMP_vect) {
+  ironToolChange = 1;
+}
 
 
 void updateTipTempSet_EE (uint16_t val)
