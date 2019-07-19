@@ -10,6 +10,7 @@
 #define HEAT_ON     PORTD |= (1<<PD5)
 #define HEAT_OFF    PORTD &= ~(1<<PD5)
 #define IRON_DEC    !(PIND & (1<< PD6))
+#define TOOLCHANGE_DEC !(PIND & (1<<PD7))
 #define HEAT_PIN 5
 #define IRON_DEC_PIN 6
 #define ZERO_DEC_PIN 2
@@ -20,12 +21,13 @@
 #define MISO_PIN 12
 #define SCLK_PIN 13
 #define CS_PIN 10
+#define TOOLCHANGE_PIN 7
 
 #define DEBUG
 
 
 // Sleept time is created with the 100hz interruptsignal from mains so 100 ticks are 1 sec
-// 10 min = 10 x 60 x 100 
+// 10 min = 10 x 60 x 100
 #define SLEEP_TIME ((unsigned long) 60000)
 #define MAX_TEMP 400
 #define T_SETTLE 25
@@ -33,6 +35,7 @@
 #define ESUM_MAX 750
 #define ENC_PUSH_TIME1 10
 #define ENC_PUSH_TIME2 100
+#define TOOL_CHANGE_LOCK_DELAY 50
 
 #define KI  7// shift div
 
@@ -61,26 +64,26 @@ volatile uint8_t refreshDisplay = 1;
 
 
 /* Error Codes:
- * 0b00000001 - Uknown Error                  
- * 0b00000010 - Overheated!                  
- * 0b00000100 - No Tool Detectable
- * 0b00001000 -
- * 0b01000000 - MAX31855 Open Circuit
- * 0b10000000 - MAX31855 Negative Temperature
- */
+   0b00000001 - Uknown Error
+   0b00000010 - Overheated!
+   0b00000100 - No Tool Detectable
+   0b00001000 -
+   0b01000000 - MAX31855 Open Circuit
+   0b10000000 - MAX31855 Negative Temperature
+*/
 volatile uint8_t g_errorCode = 0;
 #define ERROR_CODE_NEG_TEMP 0x80
 #define ERROR_CODE_NOTOOL 0x04
 #define ERROR_CODE_OVERHEAT 0x02
 #define ERROR_CODE_UNKOWN 0x01
 
-/* Source: https://www.mikrocontroller.net/articles/Drehgeber 
- *  Debounced ISR Encoder
- *  
-  */
+/* Source: https://www.mikrocontroller.net/articles/Drehgeber
+    Debounced ISR Encoder
+
+*/
 // Dekodertabelle für wackeligen Rastpunkt
 // halbe Auflösung
-const int8_t enc_table[16] PROGMEM = {0,0,-1,0,0,0,0,1,1,0,0,0,0,-1,0,0};    
+const int8_t enc_table[16] PROGMEM = {0, 0, -1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, -1, 0, 0};
 // Dekodertabelle für normale Drehgeber
 // volle Auflösung
 //const int8_t table[16] PROGMEM = {0,1,-1,0,-1,0,0,1,1,0,0,-1,0,-1,1,0};
@@ -96,6 +99,8 @@ unsigned long long mainsCyclesCnt = 0;
 int16_t esum = 0;
 uint8_t tempReached = 0;
 uint8_t ironIsInStand = 0;
+uint8_t ironToolChange = 0;
+int16_t ironToolChangeCycleCnt = - T_MAX_HEAT;
 
 uint16_t eeTipTempSet EEMEM = 350;
 
@@ -121,6 +126,7 @@ void setup()
   pinMode(HEAT_PIN, OUTPUT);
   pinMode(IRON_DEC_PIN, INPUT);
   pinMode(ZERO_DEC_PIN, INPUT);
+  pinMode(TOOLCHANGE_PIN, INPUT_PULLUP);
   digitalWrite(HEAT_PIN, LOW);
   //SPI
   pinMode(CS_PIN, OUTPUT);
@@ -144,9 +150,9 @@ void setup()
   // PCMSK1 = (1 << PCINT9) | (1 << PCINT10);
   //Timer 1 display refresh
   TCCR1A = 0x00;
-  TCCR1B = (1<<CS12) | (1<<CS10);
+  TCCR1B = (1 << CS12) | (1 << CS10);
   TCCR1C = 0x00;
-  TIMSK1 = (1<<OCIE1A);
+  TIMSK1 = (1 << OCIE1A);
   // for 0.25s -> 4Hz
   OCR1AH = 0x0F;
   OCR1AL = 0x42;
@@ -154,9 +160,9 @@ void setup()
 
   // Timer 2 for encoder debouncing
   TCCR2A = (1 << WGM21);  // CTC mode
-  TCCR2B = (1<<CS22)| (1<<CS21) | (1<<CS20);
+  TCCR2B = (1 << CS22) | (1 << CS21) | (1 << CS20);
   TCNT2 = 0;
-  TIMSK2 = (1<<OCIE2A);
+  TIMSK2 = (1 << OCIE2A);
   OCR2A = 0x0F; // ~ 1ms
   sei();
   //ISR INT0/INT1
@@ -178,7 +184,7 @@ void loop()
   if (mainsCycles >= 0) {
     HEAT_OFF;
   }
-  
+
   // Wait for T_SETTLE more mains cycles to get an undisturbed reading
   if (mainsCycles > T_SETTLE) {
     noInterrupts();
@@ -186,8 +192,8 @@ void loop()
     mainsCycles = 0;
     tipTempIs = readTempSensAveraged();
 
-    if (tipTempIs > MAX_TEMP+20) {
-      g_errorCode |= ERROR_CODE_OVERHEAT; 
+    if (tipTempIs > MAX_TEMP + 20) {
+      g_errorCode |= ERROR_CODE_OVERHEAT;
     } else {
       g_errorCode &= ~ERROR_CODE_OVERHEAT;
     }
@@ -197,7 +203,7 @@ void loop()
     } else {
       g_errorCode &= ERROR_CODE_NOTOOL;
     }
-    
+
     // If error, power down immediatelly
     if (g_errorCode) {
       HEAT_OFF;
@@ -207,7 +213,7 @@ void loop()
       // Now we got enough time to display error
       displayErrorCode();
     }
-    
+
     if ( tipTempSet == 0) {
       HEAT_OFF; // Nothing todo
       switchOn = 0;
@@ -227,7 +233,7 @@ void loop()
         mainsCyclesCnt += - mainsCycles;
         HEAT_OFF;
       }
-    interrupts();
+      interrupts();
 #ifdef DEBUG
       Serial.print(heatTime);
       Serial.print(" ");
@@ -241,7 +247,7 @@ void loop()
 
   //encoder rotate
   int16_t l_enc_delta = encode_read2();
-  
+
   if (l_enc_delta != 0) {
     if (ironIsInStand) {
       if (l_enc_delta > 0) {
@@ -329,6 +335,33 @@ void loop()
     }
   }
 
+  //Tool Change detection
+  if ((TOOLCHANGE_DEC) || (ironToolChange != 0)) {
+    solder.showToolChange();
+    HEAT_OFF;
+    switchOn = 0;
+    tipTempSet = 0;
+    if (TOOLCHANGE_DEC) {
+      ironToolChange = 1;
+      ironToolChangeCycleCnt = - T_MAX_HEAT;
+      return;
+    } else {
+      // If Tool_Change delay reference was not set, set it
+      if (ironToolChangeCycleCnt == - T_MAX_HEAT)
+      {
+        ironToolChangeCycleCnt = mainsCycles;
+      }
+      // If Delay Expired return to normal operation on next loop
+      if ((mainsCycles - ironToolChangeCycleCnt) > TOOL_CHANGE_LOCK_DELAY) {
+        ironToolChange = 0;
+        solder.showDisplay(tipTempSet, tipTempIs);
+        return;
+      } else {
+        return; // Wait for delay
+      }
+    }
+  }
+
   //SLEEP if not used
   if ( (mainsCyclesCnt > SLEEP_TIME) && (tipTempSet != 0)) {
     tipTempSet = 0;
@@ -339,7 +372,7 @@ void loop()
   }
 
   //Display Update for in Stand and not
-  if ( refreshDisplay ){
+  if ( refreshDisplay ) {
     if (ironIsInStand) {
       //update Temperatures but Set Temp is tipTempSetStore
       solder.updateTemperature(tipTempSetStore, tipTempIs);
@@ -361,7 +394,7 @@ ISR(TIMER1_COMPA_vect) {
 ISR(TIMER2_COMPA_vect) {
   // check if Pin A is HIGH and if Pin A was HIGH last interrupt
   /*
-  if ( PHASE_A && enc_last) {
+    if ( PHASE_A && enc_last) {
     // check Pin B is HIGH or LOW which gives the direction
     if ( PHASE_B && (enc_delta > ENC_DELTA_MIN) ) {
       //left
@@ -370,20 +403,20 @@ ISR(TIMER2_COMPA_vect) {
       //right
       enc_delta++;
     }
-  }
-  enc_last = PHASE_A;
-  */
-  static uint8_t last=0;           // alten Wert speichern
-  int8_t newVal = 0;
-    last = (last << 2)  & 0x0F;
-    if (PHASE_A) last |=2;
-    if (PHASE_B) last |=1;
-    newVal = (int8_t) pgm_read_byte(&enc_table[last]);
-    if ((newVal < 0)  && (enc_delta > ENC_DELTA_MIN)){
-      enc_delta += newVal;
-    } else if ((newVal > 0)  && (enc_delta < ENC_DELTA_MAX)) {
-      enc_delta += newVal;
     }
+    enc_last = PHASE_A;
+  */
+  static uint8_t last = 0;         // alten Wert speichern
+  int8_t newVal = 0;
+  last = (last << 2)  & 0x0F;
+  if (PHASE_A) last |= 2;
+  if (PHASE_B) last |= 1;
+  newVal = (int8_t) pgm_read_byte(&enc_table[last]);
+  if ((newVal < 0)  && (enc_delta > ENC_DELTA_MIN)) {
+    enc_delta += newVal;
+  } else if ((newVal > 0)  && (enc_delta < ENC_DELTA_MAX)) {
+    enc_delta += newVal;
+  }
 }
 
 int16_t encode_read2( void )         // read two step encoders
@@ -400,9 +433,9 @@ int16_t encode_read2( void )         // read two step encoders
 void zeroCrossingInterrupt() {
   // Only increment if there can not be an overflow
   static uint8_t enc_push_counter = 0;
-  
+
   if (mainsCycles != INT16T_MAX) {
-      mainsCycles++; 
+    mainsCycles++;
   }
   if (ENC_PUSHED && (enc_push_counter < 255)) {
     enc_push_counter++;
@@ -414,85 +447,85 @@ void zeroCrossingInterrupt() {
     }
     enc_push_counter = 0;
   }
-  
+
   // Switch heating element here to minimize Switching Loss in Mosfets due to asynch switching (repeated energy dump in mosfet can lead to short failure)
   if (switchOn == 1) {
     HEAT_ON;
     switchOn = 0;
-  } 
+  }
   if (mainsCycles >= 0) {
     HEAT_OFF;
   }
 }
 /*
-void encPushInterrupt() {
+  void encPushInterrupt() {
   if ((encPush == 0)
   encPush += 1;
-}
+  }
 */
 
 int16_t calculateHeatTime(void) {
   uint16_t newHeatTime;
   int16_t difference = static_cast<int16_t>(tipTempSet - tipTempIs);
-    if (tempReached) {
-      esum += difference;
-      if (esum > ESUM_MAX) esum = ESUM_MAX;
-      if (esum < (- ESUM_MAX)) esum = - ESUM_MAX;
-      if (tipTempIs > tipTempSet + 5) esum -= 50;
-      if (tipTempIs > tipTempSet + 10) esum -= 25;
-    } else {
-      esum = 0;
-      if (tipTempIs > tipTempSet - 15) tempReached = 1;
-    }
-    // Schedule next measurement if required
-    if (difference <= 0) {
-      return 0;
-    }
-    
-    newHeatTime = sqrt(difference);
-    if (tempReached) {
-      // extra heat via integration
-      newHeatTime += (esum >> KI);
-    } else {
-      // tbd 1 or 2 or 3
-      newHeatTime += 1;
-    }
-    //Overshoot Protection
-    if (newHeatTime > T_MAX_HEAT) {
-      newHeatTime = T_MAX_HEAT;
-    }
+  if (tempReached) {
+    esum += difference;
+    if (esum > ESUM_MAX) esum = ESUM_MAX;
+    if (esum < (- ESUM_MAX)) esum = - ESUM_MAX;
+    if (tipTempIs > tipTempSet + 5) esum -= 50;
+    if (tipTempIs > tipTempSet + 10) esum -= 25;
+  } else {
+    esum = 0;
+    if (tipTempIs > tipTempSet - 15) tempReached = 1;
+  }
+  // Schedule next measurement if required
+  if (difference <= 0) {
+    return 0;
+  }
 
-    return newHeatTime;
+  newHeatTime = sqrt(difference);
+  if (tempReached) {
+    // extra heat via integration
+    newHeatTime += (esum >> KI);
+  } else {
+    // tbd 1 or 2 or 3
+    newHeatTime += 1;
+  }
+  //Overshoot Protection
+  if (newHeatTime > T_MAX_HEAT) {
+    newHeatTime = T_MAX_HEAT;
+  }
+
+  return newHeatTime;
 }
 
 
-void displayErrorCode(void){
-      /* Error Codes: 
-       *  
-       * 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16
-       * O v r H e a t !   
-       *                   N  e  g
-       *                               S  C  V
-       *                               S  C  G
-       *                                  O  C
-       */
-      if (g_errorCode) {
-          if ( g_errorCode & ERROR_CODE_OVERHEAT) {
-            lcd.setCursor(0, 1);
-            lcd.print("OvrHeat!");
-          }
-          if ( g_errorCode & ERROR_CODE_NOTOOL){
-            lcd.setCursor(0,1);
-            lcd.print("No Tool");
-          }
-      }
-      
+void displayErrorCode(void) {
+  /* Error Codes:
+
+     1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16
+     O v r H e a t !
+                       N  e  g
+                                   S  C  V
+                                   S  C  G
+                                      O  C
+  */
+  if (g_errorCode) {
+    if ( g_errorCode & ERROR_CODE_OVERHEAT) {
+      lcd.setCursor(0, 1);
+      lcd.print("OvrHeat!");
+    }
+    if ( g_errorCode & ERROR_CODE_NOTOOL) {
+      lcd.setCursor(0, 1);
+      lcd.print("No Tool");
+    }
+  }
+
 }
 
 uint16_t readTempSensAveraged(void) {
   uint32_t avg = 0;
   uint16_t samples = (1 << AVERAGEING_SAMPLES);
-  for (uint16_t i=0; i < samples; i++) {
+  for (uint16_t i = 0; i < samples; i++) {
     avg += readTempSens();
   }
 
@@ -510,17 +543,17 @@ uint16_t readTempSens(void) {
   data |= SPI.transfer(0x00);
   SPI.endTransaction();
   digitalWrite(CS_PIN, HIGH);
-  data = data >> 3; 
+  data = data >> 3;
   data = (uint16_t) data * 0.36;
   // Check for No Tool indicator of the MAX6675
   g_errorCode &= ~(0xFB);
-  if (data > 1000 ) {  
-      g_errorCode = ERROR_CODE_NOTOOL;
+  if (data > 1000 ) {
+    g_errorCode = ERROR_CODE_NOTOOL;
   }
-  
+
   sei();
   // Cut of no tool indicator, device id and state
-  
+
   // Code dosent work for neg temp duen to no checking the MSBit(sign bit)
   //LSBit == 0.25 Celsius
   return (uint16_t) data ; // measured offset
@@ -536,5 +569,5 @@ void updateTipTempSet_EE (uint16_t val)
 
 uint16_t readTipTempSet_EE()
 {
-    return static_cast<uint16_t>(eeprom_read_word(&eeTipTempSet));
+  return static_cast<uint16_t>(eeprom_read_word(&eeTipTempSet));
 }
