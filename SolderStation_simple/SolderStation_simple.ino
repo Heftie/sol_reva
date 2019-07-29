@@ -64,6 +64,7 @@ volatile uint8_t switchOn = 0;
 volatile uint8_t refreshDisplay = 1;
 volatile uint8_t tc_counter = 0;
 volatile uint8_t tc_detected = 0;
+volatile int16_t ironToolChangeCycleCnt = 0;
 
 /* Error Codes:
    0b00000001 - Uknown Error
@@ -102,7 +103,6 @@ int16_t esum = 0;
 uint8_t tempReached = 0;
 uint8_t ironIsInStand = 0;
 uint8_t ironToolChange = 0;
-int16_t ironToolChangeCycleCnt = - T_MAX_HEAT;
 
 uint16_t eeTipTempSet EEMEM = 350;
 
@@ -338,29 +338,27 @@ void loop()
   }
 
   //Tool Change detection
-  if ((tc_detected == 1) || (ironToolChange != 0)) {
+  if (((tc_detected) && (tipTempSet != 0) && (ironIsInStand == 0)) || (ironToolChange)) {
     HEAT_OFF;
     switchOn = 0;
-    tipTempSet = 0;
-    if (tc_detected && (ironToolChange == 0)) {
+    if (tc_detected) ironToolChangeCycleCnt =  mainsCycles;
+    //first detection -> else after first detection
+    if ((tc_detected) && (ironToolChange == 0)) {
+      tipTempSetStore = tipTempSet;
+      tipTempSet = 0;
       solder.showToolChange();
       ironToolChange = 1;
-      ironToolChangeCycleCnt = - T_MAX_HEAT;
-      return;
     } else {
-      // If Tool_Change delay reference was not set, set it
-      if (ironToolChangeCycleCnt == - T_MAX_HEAT)
-      {
-        ironToolChangeCycleCnt = mainsCycles;
-      }
       // If Delay Expired return to normal operation on next loop
-      if ((mainsCycles - ironToolChangeCycleCnt) > TOOL_CHANGE_LOCK_DELAY) {
+      if ((mainsCycles > (ironToolChangeCycleCnt + TOOL_CHANGE_LOCK_DELAY)) && (tc_detected == 0)) {
         ironToolChange = 0;
+        tipTempSet = tipTempSetStore;
+        tipTempSetStore = 0;
+        tempReached = 0;
+        ironToolChangeCycleCnt = 0;
+        mainsCyclesCnt = 0; //reset sleeptimer
         solder.showDisplay(tipTempSet, tipTempIs);
-        return;
-      } else {
-        return; // Wait for delay
-      }
+      } 
     }
   }
 
@@ -450,9 +448,9 @@ void zeroCrossingInterrupt() {
     enc_push_counter = 0;
   }
 
-  if (TOOLCHANGE_DEC){
+  if (TOOLCHANGE_DEC) {
     if (tc_counter < 255) tc_counter++;
-    if(tc_counter >= TC_TIME){
+    if (tc_counter >= TC_TIME) {
       tc_detected = 1;
     } else {
       tc_detected = 0;
