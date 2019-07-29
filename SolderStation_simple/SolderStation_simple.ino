@@ -35,6 +35,7 @@
 #define ESUM_MAX 750
 #define ENC_PUSH_TIME1 10
 #define ENC_PUSH_TIME2 100
+#define TC_TIME 5
 #define TOOL_CHANGE_LOCK_DELAY 50
 
 #define KI  7// shift div
@@ -49,7 +50,7 @@
 
 
 // Set the LCD address to 0x3F for a 16 chars and 2 line display (0x27 for Jonas)
-LiquidCrystal_I2C lcd(0x3F, 16, 2);
+LiquidCrystal_I2C lcd(0x27, 16, 2);
 
 Solder solder( &lcd );
 
@@ -61,7 +62,8 @@ volatile int8_t last = 0;
 volatile int16_t mainsCycles = 0;
 volatile uint8_t switchOn = 0;
 volatile uint8_t refreshDisplay = 1;
-
+volatile uint8_t tc_counter = 0;
+volatile uint8_t tc_detected = 0;
 
 /* Error Codes:
    0b00000001 - Uknown Error
@@ -336,12 +338,12 @@ void loop()
   }
 
   //Tool Change detection
-  if ((TOOLCHANGE_DEC) || (ironToolChange != 0)) {
-    solder.showToolChange();
+  if ((tc_detected == 1) || (ironToolChange != 0)) {
     HEAT_OFF;
     switchOn = 0;
     tipTempSet = 0;
-    if (TOOLCHANGE_DEC) {
+    if (tc_detected && (ironToolChange == 0)) {
+      solder.showToolChange();
       ironToolChange = 1;
       ironToolChangeCycleCnt = - T_MAX_HEAT;
       return;
@@ -446,6 +448,18 @@ void zeroCrossingInterrupt() {
       encPush = 1;
     }
     enc_push_counter = 0;
+  }
+
+  if (TOOLCHANGE_DEC){
+    if (tc_counter < 255) tc_counter++;
+    if(tc_counter >= TC_TIME){
+      tc_detected = 1;
+    } else {
+      tc_detected = 0;
+    }
+  } else {
+    tc_counter = 0;
+    tc_detected = 0;
   }
 
   // Switch heating element here to minimize Switching Loss in Mosfets due to asynch switching (repeated energy dump in mosfet can lead to short failure)
