@@ -203,7 +203,7 @@ void loop()
     if (tipTempIs < 5 ) {
       g_errorCode |= ERROR_CODE_NOTOOL;
     } else {
-      g_errorCode &= ERROR_CODE_NOTOOL;
+      g_errorCode &= ~ERROR_CODE_NOTOOL;
     }
 
     // If error, power down immediatelly
@@ -350,9 +350,10 @@ void loop()
       ironToolChange = 1;
     } else {
       // If Delay Expired return to normal operation on next loop
-      if ((mainsCycles > (ironToolChangeCycleCnt + TOOL_CHANGE_LOCK_DELAY)) && (tc_detected == 0)) {
+      //if ((mainsCycles > (ironToolChangeCycleCnt + TOOL_CHANGE_LOCK_DELAY)) && (tc_detected == 0)) {
+      if(tc_detected == 0){
         ironToolChange = 0;
-        tipTempSet = tipTempSetStore;
+        //tipTempSet = tipTempSetStore;
         tipTempSetStore = 0;
         tempReached = 0;
         ironToolChangeCycleCnt = 0;
@@ -562,7 +563,6 @@ uint16_t readTempSens(void) {
   if (data > 1000 ) {
     g_errorCode = ERROR_CODE_NOTOOL;
   }
-
   sei();
   // Cut of no tool indicator, device id and state
 
