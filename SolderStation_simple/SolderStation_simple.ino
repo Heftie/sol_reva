@@ -194,16 +194,10 @@ void loop()
     mainsCycles = 0;
     tipTempIs = readTempSensAveraged();
 
-    if (tipTempIs > MAX_TEMP + 20) {
+    if ((tipTempIs > MAX_TEMP + 20) && (( g_errorCode & ERROR_CODE_NOTOOL) == 0 )) {
       g_errorCode |= ERROR_CODE_OVERHEAT;
     } else {
       g_errorCode &= ~ERROR_CODE_OVERHEAT;
-    }
-
-    if (tipTempIs < 5 ) {
-      g_errorCode |= ERROR_CODE_NOTOOL;
-    } else {
-      g_errorCode &= ~ERROR_CODE_NOTOOL;
     }
 
     // If error, power down immediatelly
@@ -211,7 +205,6 @@ void loop()
       HEAT_OFF;
       switchOn = 0;
       tipTempSet = 0;
-
       // Now we got enough time to display error
       displayErrorCode();
     }
@@ -350,13 +343,15 @@ void loop()
       ironToolChange = 1;
     } else {
       // If Delay Expired return to normal operation on next loop
-      if((tc_detected == 0)&& (ironToolChangeCycleCnt < 0)){
-        ironToolChange = 0;
+      if((tc_detected == 0)&& (ironToolChangeCycleCnt < 0) && ((g_errorCode & ERROR_CODE_NOTOOL)== 0)){
+        
         tipTempSet = tipTempSetStore;
         tipTempSetStore = 0;
         tempReached = 0;
         ironToolChangeCycleCnt = 0;
         mainsCyclesCnt = 0; //reset sleeptimer
+        
+        ironToolChange = 0;
         solder.showDisplay(tipTempSet, tipTempIs);
       } 
     }
@@ -527,7 +522,7 @@ void displayErrorCode(void) {
       lcd.setCursor(0, 1);
       lcd.print("OvrHeat!");
     }
-    if ( g_errorCode & ERROR_CODE_NOTOOL) {
+    if ((g_errorCode & ERROR_CODE_NOTOOL) && (ironToolChange == 0)) {
       lcd.setCursor(0, 1);
       lcd.print("No Tool");
     }
@@ -558,10 +553,10 @@ uint16_t readTempSens(void) {
   digitalWrite(CS_PIN, HIGH);
   data = data >> 3;
   data = (uint16_t) data * 0.36;
-  // Check for No Tool indicator of the MAX6675
-  g_errorCode &= ~(0xFB);
   if (data > 1000 ) {
-    g_errorCode = ERROR_CODE_NOTOOL;
+    g_errorCode |= ERROR_CODE_NOTOOL;
+  } else{
+    g_errorCode &= ~ERROR_CODE_NOTOOL;
   }
   sei();
   // Cut of no tool indicator, device id and state
