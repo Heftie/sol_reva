@@ -341,7 +341,7 @@ void loop()
   if (((tc_detected) && (tipTempSet != 0) && (ironIsInStand == 0)) || (ironToolChange)) {
     HEAT_OFF;
     switchOn = 0;
-    if (tc_detected) ironToolChangeCycleCnt =  mainsCycles;
+    if (tc_detected) ironToolChangeCycleCnt =  TOOL_CHANGE_LOCK_DELAY;
     //first detection -> else after first detection
     if ((tc_detected) && (ironToolChange == 0)) {
       tipTempSetStore = tipTempSet;
@@ -350,10 +350,9 @@ void loop()
       ironToolChange = 1;
     } else {
       // If Delay Expired return to normal operation on next loop
-      //if ((mainsCycles > (ironToolChangeCycleCnt + TOOL_CHANGE_LOCK_DELAY)) && (tc_detected == 0)) {
-      if(tc_detected == 0){
+      if((tc_detected == 0)&& (ironToolChangeCycleCnt < 0)){
         ironToolChange = 0;
-        //tipTempSet = tipTempSetStore;
+        tipTempSet = tipTempSetStore;
         tipTempSetStore = 0;
         tempReached = 0;
         ironToolChangeCycleCnt = 0;
@@ -457,6 +456,7 @@ void zeroCrossingInterrupt() {
       tc_detected = 0;
     }
   } else {
+    if (ironToolChange && (ironToolChangeCycleCnt >= 0)) ironToolChangeCycleCnt--;
     tc_counter = 0;
     tc_detected = 0;
   }
