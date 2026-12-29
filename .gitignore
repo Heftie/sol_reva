@@ -1,1 +1,5 @@
 SolderStation_simple/*.hex
+
+# EAGLE backups and previews
+*.[bs]#[0-9]
+__Previews/
