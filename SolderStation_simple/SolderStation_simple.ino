@@ -42,6 +42,11 @@
 
 // Safety defines
 #define INT16T_MAX 32767
+// Heater is forced off if no zero crossing was seen for this many Timer2 ticks (~1ms each, normal spacing is 10ms)
+#define ZERO_CROSS_TIMEOUT 50
+// Sensor check: while heating the tip has to reach this temperature within SENSOR_CHECK_TIME (ms)
+#define SENSOR_CHECK_TEMP 100
+#define SENSOR_CHECK_TIME 5000
 #define ENC_DELTA_MAX 255
 #define ENC_DELTA_MIN -255
 
@@ -65,17 +70,23 @@ volatile uint8_t refreshDisplay = 1;
 volatile uint8_t tc_counter = 0;
 volatile uint8_t tc_detected = 0;
 volatile int16_t ironToolChangeCycleCnt = 0;
+volatile uint8_t zeroCrossTimer = 0;
+volatile uint8_t zeroCrossLost = 0;
+unsigned long sensorLastOk = 0;
 
 /* Error Codes:
    0b00000001 - Uknown Error
    0b00000010 - Overheated!
    0b00000100 - No Tool Detectable
-   0b00001000 -
+   0b00001000 - Temperature does not rise while heating (latched until restart)
+   0b00010000 - Zero crossing signal lost
    0b01000000 - MAX31855 Open Circuit
    0b10000000 - MAX31855 Negative Temperature
 */
 volatile uint8_t g_errorCode = 0;
 #define ERROR_CODE_NEG_TEMP 0x80
+#define ERROR_CODE_ZEROCROSS 0x10
+#define ERROR_CODE_SENSOR 0x08
 #define ERROR_CODE_NOTOOL 0x04
 #define ERROR_CODE_OVERHEAT 0x02
 #define ERROR_CODE_UNKOWN 0x01
@@ -112,6 +123,8 @@ void zeroCrossingInterrupt(void);
 uint16_t readTempSens(void);
 uint16_t readTempSensAveraged(void);
 int16_t calculateHeatTime(void);
+void safetyShutdown(void);
+uint8_t sensorCheckFailed(void);
 void displayErrorCode(void);
 int16_t encode_read2( void );
 void updateTipTempSet_EE (uint16_t val);
@@ -182,6 +195,19 @@ void setup()
 
 void loop()
 {
+  // Without zero crossing nothing is timed anymore (heater is already forced off in Timer2 ISR)
+  if (zeroCrossLost) {
+    safetyShutdown();
+    if ((g_errorCode & ERROR_CODE_ZEROCROSS) == 0) {
+      g_errorCode |= ERROR_CODE_ZEROCROSS;
+      displayErrorCode();
+    }
+  } else if (g_errorCode & ERROR_CODE_ZEROCROSS) {
+    // Signal is back, heater stays off until switched on by the user
+    g_errorCode &= ~ERROR_CODE_ZEROCROSS;
+    solder.showDisplay(tipTempSet, tipTempIs);
+  }
+
   // At 0 turn off heater
   if (mainsCycles >= 0) {
     HEAT_OFF;
@@ -198,6 +224,13 @@ void loop()
       g_errorCode |= ERROR_CODE_OVERHEAT;
     } else {
       g_errorCode &= ~ERROR_CODE_OVERHEAT;
+    }
+
+    if (sensorCheckFailed()) {
+      g_errorCode |= ERROR_CODE_SENSOR; // never cleared, needs a restart
+    }
+    if (g_errorCode & ERROR_CODE_SENSOR) {
+      safetyShutdown();
     }
 
     // If error, power down immediatelly
@@ -243,7 +276,8 @@ void loop()
   //encoder rotate
   int16_t l_enc_delta = encode_read2();
 
-  if (l_enc_delta != 0) {
+  // Set temperature is locked during tool change
+  if ((l_enc_delta != 0) && (ironToolChange == 0)) {
     if (ironIsInStand) {
       if (l_enc_delta > 0) {
         if ((tipTempSetStore + 5) < MAX_TEMP + 1) {
@@ -283,7 +317,14 @@ void loop()
   sei();
   //encoder push
   if (l_encPush >= 1) {
-    if (ironIsInStand) {
+    if (ironToolChange) {
+      // Heater is off, only choose if (and how) heating resumes after the tool change
+      if (tipTempSetStore > 0) {
+        tipTempSetStore = 0;
+      } else {
+        tipTempSetStore = readTipTempSet_EE();
+      }
+    } else if (ironIsInStand) {
       // Disable heat even in station
       if (tipTempSetStore > 0) {
         tipTempSetStore = 0;
@@ -332,8 +373,8 @@ void loop()
 
   //Tool Change detection
   if (((tc_detected) && (tipTempSet != 0) && (ironIsInStand == 0)) || (ironToolChange)) {
+    switchOn = 0; // first, otherwise the ISR could switch on again after HEAT_OFF
     HEAT_OFF;
-    switchOn = 0;
     if (tc_detected) ironToolChangeCycleCnt =  TOOL_CHANGE_LOCK_DELAY;
     //first detection -> else after first detection
     if ((tc_detected) && (ironToolChange == 0)) {
@@ -372,6 +413,9 @@ void loop()
       //update Temperatures but Set Temp is tipTempSetStore
       solder.updateTemperature(tipTempSetStore, tipTempIs);
       solder.showInStand();
+    } else if (ironToolChange) {
+      // Set Temp is the one used after the tool change
+      solder.updateTemperature(tipTempSetStore, tipTempIs);
     } else {
       //update Temperatures
       solder.updateTemperature(tipTempSet, tipTempIs);
@@ -412,6 +456,15 @@ ISR(TIMER2_COMPA_vect) {
   } else if ((newVal > 0)  && (enc_delta < ENC_DELTA_MAX)) {
     enc_delta += newVal;
   }
+
+  // Heater must never stay on without the zero crossing signal that times it
+  if (zeroCrossTimer < ZERO_CROSS_TIMEOUT) {
+    zeroCrossTimer++;
+  } else {
+    switchOn = 0;
+    HEAT_OFF;
+    zeroCrossLost = 1;
+  }
 }
 
 int16_t encode_read2( void )         // read two step encoders
@@ -429,11 +482,15 @@ void zeroCrossingInterrupt() {
   // Only increment if there can not be an overflow
   static uint8_t enc_push_counter = 0;
 
+  zeroCrossTimer = 0;
+  zeroCrossLost = 0;
+
   if (mainsCycles != INT16T_MAX) {
     mainsCycles++;
   }
-  if (ENC_PUSHED && (enc_push_counter < 255)) {
-    enc_push_counter++;
+  // Push is evaluated on release only, counter saturates while held
+  if (ENC_PUSHED) {
+    if (enc_push_counter < 255) enc_push_counter++;
   } else {
     if (enc_push_counter >= ENC_PUSH_TIME2) {
       encPush = 2;
@@ -472,15 +529,41 @@ void zeroCrossingInterrupt() {
   }
 */
 
+// Heater off and forget all set temperatures, so nothing can resume heating
+void safetyShutdown(void) {
+  switchOn = 0; // first, otherwise the ISR could switch on again after HEAT_OFF
+  HEAT_OFF;
+  tipTempSet = 0;
+  tipTempSetStore = 0;
+  tempReached = 0;
+  ironIsInStand = 0;
+  ironToolChange = 0;
+  sensorLastOk = millis();
+}
+
+// Detects a shorted thermocouple or a dead sensor (reads low forever -> would heat forever)
+// Call once per measurement
+uint8_t sensorCheckFailed(void) {
+  int16_t limit = static_cast<int16_t>(tipTempSet) - 20;
+  if (limit > SENSOR_CHECK_TEMP) limit = SENSOR_CHECK_TEMP;
+
+  if ((tipTempSet == 0) || (static_cast<int16_t>(tipTempIs) >= limit)) {
+    sensorLastOk = millis();
+    return 0;
+  }
+  return (millis() - sensorLastOk) > SENSOR_CHECK_TIME;
+}
+
 int16_t calculateHeatTime(void) {
-  uint16_t newHeatTime;
+  int16_t newHeatTime; // signed!
   int16_t difference = static_cast<int16_t>(tipTempSet - tipTempIs);
   if (tempReached) {
     esum += difference;
     if (esum > ESUM_MAX) esum = ESUM_MAX;
-    if (esum < (- ESUM_MAX)) esum = - ESUM_MAX;
     if (tipTempIs > tipTempSet + 5) esum -= 50;
     if (tipTempIs > tipTempSet + 10) esum -= 25;
+    // No negative sum: it would build up while cooling down and block heating afterwards
+    if (esum < 0) esum = 0;
   } else {
     esum = 0;
     if (tipTempIs > tipTempSet - 15) tempReached = 1;
@@ -497,6 +580,9 @@ int16_t calculateHeatTime(void) {
   } else {
     // tbd 1 or 2 or 3
     newHeatTime += 1;
+  }
+  if (newHeatTime < 0) {
+    newHeatTime = 0;
   }
   //Overshoot Protection
   if (newHeatTime > T_MAX_HEAT) {
@@ -525,6 +611,14 @@ void displayErrorCode(void) {
     if ((g_errorCode & ERROR_CODE_NOTOOL) && (ironToolChange == 0)) {
       lcd.setCursor(0, 1);
       lcd.print("No Tool");
+    }
+    if ( g_errorCode & ERROR_CODE_SENSOR) {
+      lcd.setCursor(0, 1);
+      lcd.print("Sensor Error    ");
+    }
+    if ( g_errorCode & ERROR_CODE_ZEROCROSS) {
+      lcd.setCursor(0, 1);
+      lcd.print("No Mains Signal ");
     }
   }
 

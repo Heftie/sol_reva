@@ -64,8 +64,8 @@ Open points noted in the schematic: larger connector for the JBC irons, smaller 
 - **Long push (about 1 s) while heating:** store the current set temperature and switch off
 - **Iron in stand:** temperature drops to 180 °C
 - **Sleep:** heater switches off after 10 minutes without use
-- **Tool change:** while the contact on D7 is closed to GND the heater is off. About 0.5 s after it opens and a tip is detected, the station heats up to the previous temperature again **automatically**.
-- **Errors:** `OvrHeat!` above 420 °C, `No Tool` if no tip is detected; the heater is switched off
+- **Tool change:** while the contact on D7 is closed to GND the heater is off. About 0.5 s after it opens and a tip is detected, the station heats up to the previous temperature again **automatically**. The display shows that temperature during the change; a push sets it to 0 (stay off) or back to the stored temperature, turning has no effect.
+- **Errors:** `OvrHeat!` above 420 °C, `No Tool` if no tip is detected, `Sensor Error` if the tip stays below 100 °C for 5 s while heating (restart required), `No Mains Signal` if the zero crossing signal is missing; the heater is switched off
 
 ## Branches
 
