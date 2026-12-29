@@ -69,6 +69,5 @@ Open points noted in the schematic: larger connector for the JBC irons, smaller 
 
 ## Branches
 
-- `ToolChangeDetection_Pin`: latest version, tool change detection via digital pin D7
+- `master`: latest version, tool change detection via digital pin D7 (developed in `ToolChangeDetection_Pin`)
 - `ToolChangeDetection`: alternative using the analog comparator, requires a hardware modification
-- `master`: without tool change detection
